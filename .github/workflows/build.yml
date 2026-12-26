@@ -104,9 +104,4 @@ jobs:
         with:
           name: birthday-apk
           path: bin/*.apk
-
-        
-        if: always()
-        with:
-          name: birthday-apk
-          path: bin/*.apk
+          
