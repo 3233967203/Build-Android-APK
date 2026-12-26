@@ -35,8 +35,8 @@ jobs:
 
       - name: Fix Android SDK layout for buildozer
         run: |
-          set -e
           SDK=/usr/local/lib/android/sdk
+          BZSDK="$HOME/.buildozer/android/platform/android-sdk"
           echo "ANDROID_HOME=$ANDROID_HOME"
           # 1) 找到系统里真正的 sdkmanager（新版在 cmdline-tools/*/bin/）
           SM=""
@@ -46,13 +46,15 @@ jobs:
           echo "found sdkmanager: $SM"
           # 2) 补出 buildozer 写死的旧路径 tools/bin/sdkmanager（+lib）
           mkdir -p "$SDK/tools/bin"
-          ln -sfn "$SM" "$SDK/tools/bin/sdkmanager"
+          ln -sfn "$SM" "$SDK/tools/bin/sdkmanager" || true
           if [ -d "$SDK/cmdline-tools/latest/lib" ]; then
-            ln -sfn "$SDK/cmdline-tools/latest/lib" "$SDK/tools/lib"
+            ln -sfn "$SDK/cmdline-tools/latest/lib" "$SDK/tools/lib" || true
           fi
           # 3) 让 buildozer 直接用系统完整 SDK，别再自己下残缺包
-          rm -rf "$HOME/.buildozer/android/platform/android-sdk"
-          ln -sfn "$SDK" "$HOME/.buildozer/android/platform/android-sdk"
+          #    关键修复：先建父目录，否则 ln 报 “没有此类文件或目录”
+          mkdir -p "$HOME/.buildozer/android/platform"
+          rm -rf "$BZSDK"
+          ln -sfn "$SDK" "$BZSDK" || true
           # 4) build-tools：拿稳定版冒充 buildozer 死磕的 38.0.0rc2
           BT=""
           for v in 33.0.2 34.0.0 35.0.0 33.0.1; do
@@ -60,8 +62,9 @@ jobs:
           done
           echo "base build-tools: $BT"
           if [ -n "$BT" ]; then
-            ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0rc2"
-            ln -sfn "$SDK/build-tools/$BT" "$HOME/.buildozer/android/platform/android-sdk/build-tools/38.0.0rc2" 2>/dev/null || true
+            ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0rc2" || true
+            mkdir -p "$BZSDK/build-tools"
+            ln -sfn "$SDK/build-tools/$BT" "$BZSDK/build-tools/38.0.0rc2" || true
           fi
           # 5) 接受许可 + 装齐基础组件
           yes 2>/dev/null | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
@@ -87,4 +90,3 @@ jobs:
         with:
           name: birthday-apk
           path: bin/*.apk
-
