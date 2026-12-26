@@ -26,12 +26,10 @@ jobs:
     - name: Install system dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y libffi-dev libssl-dev pkg-config zlib1g-dev libbz2-dev libreadline-dev libsqlite3-dev wget curl llvm libtinfo-dev xz-utils tk-dev libxml2-dev libxmlsec1-dev libffi-dev liblzma-dev
+        sudo apt-get install -y libffi-dev libssl-dev pkg-config zlib1g-dev libbz2-dev libreadline-dev libsqlite3-dev wget curl llvm libtinfo-dev xz-utils tk-dev libxml2-dev libxmlsec1-dev liblzma-dev
 
     - name: Install buildozer
       run: pip install buildozer cython
-
-    # 注：已删除有语法错误的 Patch buildozer 步骤
 
     - name: Configure buildozer.spec
       run: |
@@ -48,10 +46,20 @@ jobs:
         "
         grep -E "sdk_path|ndk_path|build_tools|arch" buildozer.spec || true
 
-    - name: Install stable build-tools
+    # 关键步骤：让 buildozer 识别系统 SDK（创建 tools 符号链接）
+    - name: Prepare system SDK for buildozer
       run: |
         SDK=/usr/local/lib/android/sdk
-        yes 2>/dev/null | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;34.0.0" "platforms;android-33" || true
+        # 创建 tools 符号链接，指向 cmdline-tools/latest（buildozer 需要 tools/bin/sdkmanager）
+        ln -sf $SDK/cmdline-tools/latest $SDK/tools
+        # 提前安装所有需要的组件
+        yes 2>/dev/null | $SDK/tools/bin/sdkmanager --sdk_root=$SDK \
+          "platform-tools" \
+          "build-tools;34.0.0" \
+          "platforms;android-33" \
+          "ndk;27.3.13750724" || true
+        # 提前接受所有许可证
+        yes 2>/dev/null | $SDK/tools/bin/sdkmanager --sdk_root=$SDK --licenses || true
 
     - name: Build APK
       timeout-minutes: 45
@@ -76,3 +84,4 @@ jobs:
         name: build-log
         path: build_full.log
         if-no-files-found: warn
+        
