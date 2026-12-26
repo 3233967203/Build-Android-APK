@@ -20,35 +20,37 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Prepare Android SDK (use system SDK + fake build-tools 38)
+      - name: Prepare Android SDK (fake build-tools 38.0.0rc2)
         run: |
-          SDK=/usr/local/lib/android/sdk
-          export ANDROID_SDK_ROOT=$SDK
-          export ANDROID_HOME=$SDK
+          SYS_SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          echo "System SDK = $SYS_SDK"
           # 找 sdkmanager
-          SM=""
-          for p in "$SDK/cmdline-tools/latest/bin/sdkmanager" "$SDK/tools/bin/sdkmanager"; do
-            if [ -x "$p" ]; then SM="$p"; break; fi
+          SDKMANAGER=""
+          for p in "$SYS_SDK/cmdline-tools/latest/bin/sdkmanager" \
+                   "$SYS_SDK/tools/bin/sdkmanager"; do
+            [ -x "$p" ] && SDKMANAGER="$p" && break
           done
-          echo "sdkmanager=$SM"
-          # 接受所有许可
-          if [ -n "$SM" ]; then
-            yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
-            "$SM" --sdk_root="$SDK" "build-tools;33.0.2" "platform-tools" "platforms;android-33" >/dev/null 2>&1 || true
+          echo "sdkmanager = $SDKMANAGER"
+          # 接受所有许可（忽略失败）
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --sdk_root="$SYS_SDK" --licenses >/dev/null 2>&1 || true
           fi
-          # 关键：buildozer/p4a 强行要 build-tools;38.0.0rc2（下不到），用 33.0.2 软链接冒充
-          if [ -d "$SDK/build-tools/33.0.2" ] && [ ! -e "$SDK/build-tools/38.0.0rc2" ]; then
-            ln -sfn "$SDK/build-tools/33.0.2" "$SDK/build-tools/38.0.0rc2" && echo "已软链接 38.0.0rc2 -> 33.0.2"
+          # 挑一个系统里已有的“稳定版” build-tools（排除 rc），按版本号取最高
+          BT=$(ls "$SYS_SDK/build-tools" 2>/dev/null \
+                | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "Base build-tools = $BT"
+          if [ -n "$BT" ]; then
+            ln -sfn "$SYS_SDK/build-tools/$BT" "$SYS_SDK/build-tools/38.0.0rc2"
+            ln -sfn "$SYS_SDK/build-tools/$BT" "$SYS_SDK/build-tools/38.0.0-rc2"
           fi
-          # 若 buildozer 已自建 SDK 目录，也补一份软链接
-          BS="$HOME/.buildozer/android/platform/android-sdk"
-          if [ -d "$BS" ]; then
-            mkdir -p "$BS/build-tools"
-            if [ -d "$SDK/build-tools/33.0.2" ] && [ ! -e "$BS/build-tools/38.0.0rc2" ]; then
-              ln -sfn "$SDK/build-tools/33.0.2" "$BS/build-tools/38.0.0rc2" && echo "已给 buildozer SDK 补软链接"
-            fi
-          fi
-          ls -la "$SDK/build-tools" || true
+          echo "--- build-tools after link ---"
+          ls -la "$SYS_SDK/build-tools" || true
+          # 让 buildozer 直接用系统完整 SDK，别自己下残缺的
+          rm -rf "$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$HOME/.buildozer/android/platform"
+          ln -sfn "$SYS_SDK" "$HOME/.buildozer/android/platform/android-sdk"
+          echo "--- linked buildozer sdk -> system sdk ---"
+          ls -la "$HOME/.buildozer/android/platform/android-sdk/build-tools" || true
 
       - name: Install buildozer
         run: |
@@ -58,39 +60,15 @@ jobs:
 
       - name: Force buildozer.spec settings
         run: |
-          # 不依赖上传内容，强制写入关键配置（幂等）
-          python3 - <<'PY'
-          import re
-          p="buildozer.spec"
-          try:
-              s=open(p,encoding="utf-8").read()
-          except FileNotFoundError:
-              s=""
-          cfg={
-              "android.sdk_path":"/usr/local/lib/android/sdk",
-              "android.build_tools_version":"33.0.2",
-              "android.ndk":"25b",
-              "android.minapi":"21",
-              "android.api":"33",
-          }
-          for k,v in cfg.items():
-              pat=re.compile(rf'^\s*#?\s*{re.escape(k)}\s*=.*$', re.M)
-              line=f"{k} = {v}"
-              if pat.search(s):
-                  s=pat.sub(line,s)
-              else:
-                  # 追加到 [buildozer] 段（有就加段尾，没有就文件尾）
-                  if "[buildozer]" in s:
-                      s=s.replace("[buildozer]","[buildozer]\n"+line,1)
-                  else:
-                      s+="\n[buildozer]\n"+line+"\n"
-          open(p,"w",encoding="utf-8").write(s)
-          print("--- 写入后的关键配置 ---")
-          for l in s.splitlines():
-              if any(t in l for t in ("sdk_path","build_tools_version","android.ndk","android.api","android.minapi")):
-                  if not l.strip().startswith("#"):
-                      print(l)
-          PY
+          # 强制指向系统SDK + 钉死 build-tools 为那个“假”版本（已软链到稳定版）
+          sed -i '/^android.sdk_path/d; /^android.build_tools_version/d' buildozer.spec || true
+          {
+            echo ""
+            echo "android.sdk_path = ${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+            echo "android.build_tools_version = 38.0.0rc2"
+          } >> buildozer.spec
+          echo "--- tail buildozer.spec ---"
+          tail -20 buildozer.spec
 
       - name: Build
         run: buildozer android debug
@@ -101,3 +79,4 @@ jobs:
         with:
           name: birthday-apk
           path: bin/*.apk
+
