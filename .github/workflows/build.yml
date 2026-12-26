@@ -21,83 +21,76 @@ jobs:
           SDK="$HOME/.buildozer/android/platform/android-sdk"
           mkdir -p "$SDK/tools/bin" "$SDK/build-tools"
 
-          echo "===== 1) 补丁 buildozer root 交互询问 ====="
-          find / -path "*buildozer/__init__.py" -type f 2>/dev/null | while read f; do
-            sed -i -E 's/cont *= *input\(.*\)/cont = "y"/' "$f" && echo "已补丁: $f"
+          echo "===== 1) patch buildozer root prompt ====="
+          for f in $(find / -path "*buildozer/__init__.py" -type f 2>/dev/null); do
+            sed -i -E 's/cont *= *input\(.*\)/cont = "y"/' "$f" && echo "patched: $f"
           done
 
-          echo "===== 2) 找真 sdkmanager ====="
+          echo "===== 2) locate real sdkmanager ====="
           REAL=""
           for c in "$SDK/cmdline-tools/latest/bin/sdkmanager" "$SDK"/cmdline-tools/*/bin/sdkmanager; do
             if [ -x "$c" ]; then REAL="$c"; break; fi
           done
-          # buildozer 也可能已放了 tools/bin/sdkmanager 指向真身
           if [ -z "$REAL" ] && [ -x "$SDK/tools/bin/sdkmanager" ]; then
             REAL="$(readlink -f "$SDK/tools/bin/sdkmanager")"
           fi
-          echo "真 sdkmanager: $REAL"
+          echo "real sdkmanager: $REAL"
 
-          echo "===== 3) 先装一个稳定 build-tools(34.0.0) 供冒充 ====="
+          echo "===== 3) install stable build-tools 34.0.0 ====="
           if [ -n "$REAL" ]; then
             yes 2>/dev/null | "$REAL" --sdk_root="$SDK" "build-tools;34.0.0" "platform-tools" "platforms;android-34" >/dev/null 2>&1
           fi
-          # 若 34.0.0 没装上，退而用系统已有的任意 build-tools
           BT="34.0.0"
           if [ ! -d "$SDK/build-tools/34.0.0" ]; then
-            for v in 33.0.2 34.0.0 35.0.0 35.0.1; do
-              [ -d "$SDK/build-tools/$v" ] && BT="$v" && break
+            for v in 33.0.2 35.0.0 35.0.1; do
+              if [ -d "$SDK/build-tools/$v" ]; then BT="$v"; break; fi
             done
           fi
-          echo "用于冒充的 build-tools: $BT"
+          echo "build-tools for disguise: $BT"
 
-          echo "===== 4) 建 38.0.0rc2 -> $BT 软链接(让 aapt2/d8 找得到) ====="
+          echo "===== 4) symlink 38.0.0rc2 -> $BT ====="
           ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0rc2"
           ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0-rc2"
           ls -la "$SDK/build-tools/"
 
-          echo "===== 5) 放‘假 sdkmanager’拦截拼错的版本号 ====="
+          echo "===== 5) install fake sdkmanager wrapper ====="
           SM="$SDK/tools/bin/sdkmanager"
-          # 备份真身
           if [ -x "$SM" ] && [ ! -e "$SDK/tools/bin/sdkmanager.real" ]; then
-            cp -a "$SM" "$SDK/tools/bin/sdkmanager.real" 2>/dev/null \
-              || ln -sfn "$REAL" "$SDK/tools/bin/sdkmanager.real"
+            cp -a "$SM" "$SDK/tools/bin/sdkmanager.real" 2>/dev/null || ln -sfn "$REAL" "$SDK/tools/bin/sdkmanager.real"
           fi
           REALREF="$SDK/tools/bin/sdkmanager.real"
-          [ -x "$REALREF" ] || REALREF="$REAL"
-          cat > "$SM" <<EOF
-#!/bin/bash
-REAL="$REALREF"
-args=()
-for a in "\$@"; do
-  a="\${a//38.0.0rc2/$BT}"
-  a="\${a//38.0.0-rc2/$BT}"
-  args+=("\$a")
-done
-# 若请求的就是已装的 BT，直接判成功，不再打扰真 sdkmanager
-for a in "\${args[@]}"; do
-  case "\$a" in
-    build-tools;$BT|platform-tools|platforms;android-*|build-tools;34.0.0) ;;
-  esac
-done
-exec "\$REAL" "\${args[@]}"
-EOF
+          if [ ! -x "$REALREF" ]; then REALREF="$REAL"; fi
+          rm -f "$SM"
+          echo "#!/bin/bash" >> "$SM"
+          echo "REAL=\"$REALREF\"" >> "$SM"
+          echo "BT=\"$BT\"" >> "$SM"
+          echo 'args=()' >> "$SM"
+          echo 'for a in "$@"; do' >> "$SM"
+          echo '  a="${a//38.0.0rc2/$BT}"' >> "$SM"
+          echo '  a="${a//38.0.0-rc2/$BT}"' >> "$SM"
+          echo '  args+=("$a")' >> "$SM"
+          echo 'done' >> "$SM"
+          echo 'exec "$REAL" "${args[@]}"' >> "$SM"
           chmod +x "$SM"
-          echo "假 sdkmanager 已就位: $SM"
-          echo "验证拦截: $SM build-tools;38.0.0rc2"
+          echo "fake sdkmanager ready: $SM"
           "$SM" --version 2>&1 | head -3 || true
 
-          echo "===== 6) 开始 buildozer android debug ====="
+          echo "===== 6) buildozer android debug ====="
           yes | buildozer android debug -v 2>&1 | tee /tmp/build.log
           CODE=${PIPESTATUS[1]}
-          echo "===== buildozer 退出码: ${CODE} ====="
+          echo "===== buildozer exit code: ${CODE} ====="
 
-          {
-            echo "## buildozer 退出码: \`${CODE}\`"
-            echo ""; echo "### 日志最后 120 行"; echo '```'
-            tail -n 120 /tmp/build.log; echo '```'
-            echo ""; echo "### bin 目录"; echo '```'
-            ls -la bin/ 2>/dev/null || echo "无 bin"; echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "## buildozer exit code: ${CODE}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### last 120 lines" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 120 /tmp/build.log >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### bin dir" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          ls -la bin/ 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || echo "no bin" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
           cp /tmp/build.log "${GITHUB_WORKSPACE}/build_full.log" 2>/dev/null || true
           exit 0
 
@@ -110,4 +103,3 @@ EOF
             build_full.log
             bin/*.apk
           if-no-files-found: warn
-          
