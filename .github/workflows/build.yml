@@ -7,104 +7,18 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    # 官方镜像：buildozer / p4a / SDK / NDK 版本配套锁死，
+    # 不会去算 38.0.0rc2 这种追新 RC，从源头绕开该 bug
+    container: kivy/buildozer:latest
     steps:
-      # ---- 版本用最广为人知的稳定版，避免 action not found 秒失败 ----
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Force buildozer.spec settings
+      - name: Build APK
         run: |
-          python3 - <<'PY'
-          import configparser
-          f = "buildozer.spec"
-          cfg = configparser.ConfigParser(strict=False)
-          cfg.optionxform = str
-          cfg.read(f, encoding="utf-8")
-          if not cfg.has_section("buildozer"):
-              cfg.add_section("buildozer")
-          vals = {
-              "android.sdk_path": "/usr/local/lib/android/sdk",
-              "android.build_tools_version": "34.0.0",
-              "android.ndk": "27.3.13750724",
-              "android.accept_sdk_license": "True",
-              "android.arch": "arm64-v8a",
-          }
-          for k, v in vals.items():
-              cfg.set("buildozer", k, v)
-          with open(f, "w", encoding="utf-8") as fp:
-              cfg.write(fp)
-          print("----- [buildozer] 关键配置 -----")
-          for k in ("android.sdk_path","android.build_tools_version","android.ndk","android.arch"):
-              print(f"{k} = {cfg.get('buildozer', k, fallback='<未设置>')}")
-          PY
-          echo "[spec] [buildozer] 段数量(应为1): $(grep -c '^\[buildozer\]' buildozer.spec)"
-
-      - name: Fix Android SDK layout for buildozer
-        run: |
-          SDK=/usr/local/lib/android/sdk
-          BZSDK="$HOME/.buildozer/android/platform/android-sdk"
-          echo "[sdk] ANDROID_HOME=$ANDROID_HOME"
-          SM=""
-          for p in "$SDK"/cmdline-tools/latest/bin/sdkmanager "$SDK"/cmdline-tools/*/bin/sdkmanager; do
-            if [ -x "$p" ]; then SM="$p"; break; fi
-          done
-          echo "[sdk] found sdkmanager: $SM"
-          if [ -z "$SM" ]; then echo "[sdk] !! 找不到 sdkmanager"; exit 1; fi
-          mkdir -p "$SDK/tools/bin"
-          ln -sfn "$SM" "$SDK/tools/bin/sdkmanager" || true
-          [ -d "$SDK/cmdline-tools/latest/lib" ] && ln -sfn "$SDK/cmdline-tools/latest/lib" "$SDK/tools/lib" || true
-          mkdir -p "$HOME/.buildozer/android/platform"
-          rm -rf "$BZSDK"
-          ln -sfn "$SDK" "$BZSDK" || true
-          BT="34.0.0"
-          [ -d "$SDK/build-tools/$BT" ] || for v in 35.0.0 33.0.2 36.0.0; do
-            [ -d "$SDK/build-tools/$v" ] && BT="$v" && break
-          done
-          echo "[sdk] use build-tools: $BT"
-          yes 2>/dev/null | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
-          yes 2>/dev/null | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" \
-            "platform-tools" "platforms;android-33" "build-tools;$BT" >/dev/null 2>&1 || true
-          mkdir -p "$HOME/.buildozer/android/platform/android-ndk"
-          if [ -d "$SDK/ndk/27.3.13750724" ]; then
-            ln -sfn "$SDK/ndk/27.3.13750724" "$HOME/.buildozer/android/platform/android-ndk/r27c" || true
-            ln -sfn "$SDK/ndk/27.3.13750724" "$HOME/.buildozer/android/platform/android-ndk/r25b" || true
-            echo "[sdk] NDK 软链接已建 -> 27.3.13750724"
-          fi
-          # 只做轻量校验，绝不跑 sdkmanager --list（会刷几百行把报错埋掉）
-          echo "[sdk] sdkmanager 版本: $("$SDK/tools/bin/sdkmanager" --version 2>/dev/null || echo 未知)"
-          echo "[sdk] tools/bin: $(ls "$SDK/tools/bin" 2>/dev/null | tr '\n' ' ')"
-          echo "[sdk] build-tools: $(ls "$SDK/build-tools" 2>/dev/null | tr '\n' ' ')"
-          echo "[sdk] ndk: $(ls "$SDK/ndk" 2>/dev/null | tr '\n' ' ')"
-          echo "[sdk] SDK 布局修复完成 ✅"
-
-      - name: Install buildozer
-        run: |
-          pip install --upgrade pip setuptools wheel
-          pip install "cython<3"
-          pip install buildozer
-          echo "[pip] buildozer: $(buildozer --version 2>&1 | tail -1)"
-
-      - name: Build
-        shell: bash
-        run: |
-          echo "===== 开始 buildozer android debug ====="
-          set -o pipefail
-          buildozer -v android debug 2>&1 | tail -n 200
-          echo "===== buildozer 结束, 退出码=${PIPESTATUS[0]} ====="
-          echo "----- bin/ 目录 -----"
-          ls -la bin/ 2>/dev/null || echo "(bin 目录不存在)"
+          echo "===== buildozer android debug ====="
+          buildozer android debug
+          echo "===== done, exit=$? ====="
+          ls -la bin/ || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
