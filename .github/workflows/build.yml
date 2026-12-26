@@ -22,16 +22,30 @@ jobs:
 
       - name: Force buildozer.spec settings
         run: |
-          {
-            echo ""
-            echo "[buildozer]"
-            echo "android.sdk_path = /usr/local/lib/android/sdk"
-            echo "android.build_tools_version = 33.0.2"
-            echo "android.ndk = 25b"
-            echo "android.accept_sdk_license = True"
-          } >> buildozer.spec
-          echo "----- buildozer.spec tail -----"
-          tail -20 buildozer.spec
+          python3 - <<'PY'
+          import configparser
+          f = "buildozer.spec"
+          cfg = configparser.ConfigParser(strict=False)
+          cfg.optionxform = str  # 保留键名大小写
+          cfg.read(f, encoding="utf-8")
+          if not cfg.has_section("buildozer"):
+              cfg.add_section("buildozer")
+          vals = {
+              "android.sdk_path": "/usr/local/lib/android/sdk",
+              "android.build_tools_version": "33.0.2",
+              "android.ndk": "25b",
+              "android.accept_sdk_license": "True",
+          }
+          for k, v in vals.items():
+              cfg.set("buildozer", k, v)  # 已存在则改，不存在则加，绝不新建重复段
+          with open(f, "w", encoding="utf-8") as fp:
+              cfg.write(fp)
+          print("----- [buildozer] 段现已包含 -----")
+          for k, v in cfg.items("buildozer"):
+              print(f"{k} = {v}")
+          PY
+          echo "----- 校验无重复段 -----"
+          grep -c '^\[buildozer\]' buildozer.spec
 
       - name: Fix Android SDK layout for buildozer
         run: |
@@ -86,6 +100,12 @@ jobs:
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: birthday-apk
+          path: bin/*.apk
+
+        
         if: always()
         with:
           name: birthday-apk
