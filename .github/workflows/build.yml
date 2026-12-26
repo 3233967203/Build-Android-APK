@@ -7,15 +7,18 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -26,25 +29,26 @@ jobs:
           import configparser
           f = "buildozer.spec"
           cfg = configparser.ConfigParser(strict=False)
-          cfg.optionxform = str  # 保留键名大小写
+          cfg.optionxform = str
           cfg.read(f, encoding="utf-8")
           if not cfg.has_section("buildozer"):
               cfg.add_section("buildozer")
           vals = {
               "android.sdk_path": "/usr/local/lib/android/sdk",
-              "android.build_tools_version": "33.0.2",
-              "android.ndk": "25b",
+              "android.build_tools_version": "34.0.0",
+              "android.ndk": "27.3.13750724",
               "android.accept_sdk_license": "True",
+              "android.arch": "arm64-v8a",
           }
           for k, v in vals.items():
-              cfg.set("buildozer", k, v)  # 已存在则改，不存在则加，绝不新建重复段
+              cfg.set("buildozer", k, v)
           with open(f, "w", encoding="utf-8") as fp:
               cfg.write(fp)
           print("----- [buildozer] 段现已包含 -----")
           for k, v in cfg.items("buildozer"):
               print(f"{k} = {v}")
           PY
-          echo "----- 校验无重复段 -----"
+          echo "----- 校验段数量(应为1) -----"
           grep -c '^\[buildozer\]' buildozer.spec
 
       - name: Fix Android SDK layout for buildozer
@@ -52,42 +56,42 @@ jobs:
           SDK=/usr/local/lib/android/sdk
           BZSDK="$HOME/.buildozer/android/platform/android-sdk"
           echo "ANDROID_HOME=$ANDROID_HOME"
-          # 1) 找到系统里真正的 sdkmanager（新版在 cmdline-tools/*/bin/）
           SM=""
           for p in "$SDK"/cmdline-tools/latest/bin/sdkmanager "$SDK"/cmdline-tools/*/bin/sdkmanager; do
             if [ -x "$p" ]; then SM="$p"; break; fi
           done
           echo "found sdkmanager: $SM"
-          # 2) 补出 buildozer 写死的旧路径 tools/bin/sdkmanager（+lib）
           mkdir -p "$SDK/tools/bin"
           ln -sfn "$SM" "$SDK/tools/bin/sdkmanager" || true
           if [ -d "$SDK/cmdline-tools/latest/lib" ]; then
             ln -sfn "$SDK/cmdline-tools/latest/lib" "$SDK/tools/lib" || true
           fi
-          # 3) 让 buildozer 直接用系统完整 SDK，别再自己下残缺包
-          #    关键修复：先建父目录，否则 ln 报 “没有此类文件或目录”
           mkdir -p "$HOME/.buildozer/android/platform"
           rm -rf "$BZSDK"
           ln -sfn "$SDK" "$BZSDK" || true
-          # 4) build-tools：拿稳定版冒充 buildozer 死磕的 38.0.0rc2
-          BT=""
-          for v in 33.0.2 34.0.0 35.0.0 33.0.1; do
-            if [ -d "$SDK/build-tools/$v" ]; then BT="$v"; break; fi
-          done
-          echo "base build-tools: $BT"
-          if [ -n "$BT" ]; then
-            ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0rc2" || true
-            mkdir -p "$BZSDK/build-tools"
-            ln -sfn "$SDK/build-tools/$BT" "$BZSDK/build-tools/38.0.0rc2" || true
+          # 不再伪造 38.0.0rc2（会导致 sdkmanager 报 package ID 不一致警告）
+          # 直接用系统已装的稳定版 build-tools 34.0.0
+          BT="34.0.0"
+          if [ ! -d "$SDK/build-tools/$BT" ]; then
+            for v in 35.0.0 33.0.2 36.0.0; do
+              if [ -d "$SDK/build-tools/$v" ]; then BT="$v"; break; fi
+            done
           fi
-          # 5) 接受许可 + 装齐基础组件
+          echo "use build-tools: $BT"
           yes 2>/dev/null | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
           yes 2>/dev/null | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" \
-            "platform-tools" "platforms;android-33" "build-tools;${BT:-33.0.2}" >/dev/null 2>&1 || true
+            "platform-tools" "platforms;android-33" "build-tools;$BT" >/dev/null 2>&1 || true
+          # 让 buildozer 用系统已装的 NDK，避免它再下 28c
+          mkdir -p "$HOME/.buildozer/android/platform/android-ndk"
+          if [ -d "$SDK/ndk/27.3.13750724" ]; then
+            ln -sfn "$SDK/ndk/27.3.13750724" "$HOME/.buildozer/android/platform/android-ndk/r27c" || true
+            ln -sfn "$SDK/ndk/27.3.13750724" "$HOME/.buildozer/android/platform/android-ndk/r25b" || true
+          fi
           echo "----- verify -----"
           "$SDK/tools/bin/sdkmanager" --version || true
           ls -la "$SDK/tools/bin/" || true
           ls -la "$SDK/build-tools/" || true
+          ls -la "$SDK/ndk/" || true
 
       - name: Install buildozer
         run: |
@@ -99,9 +103,8 @@ jobs:
         run: buildozer android debug
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         if: always()
         with:
           name: birthday-apk
           path: bin/*.apk
-          
