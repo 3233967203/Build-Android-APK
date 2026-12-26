@@ -7,17 +7,20 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # 官方镜像：buildozer / p4a / SDK / NDK 版本配套锁死，
-    # 不会去算 38.0.0rc2 这种追新 RC，从源头绕开该 bug
-    container: kivy/buildozer:latest
+    container:
+      image: kivy/buildozer:latest
+      options: --privileged
     steps:
       - uses: actions/checkout@v4
 
       - name: Build APK
+        shell: bash
         run: |
           echo "===== buildozer android debug ====="
-          buildozer android debug
-          echo "===== done, exit=$? ====="
+          # 容器里 buildozer 以 root 运行会交互询问 [y/n]，CI 无 stdin 会 EOFError。
+          # 用 yes 管道自动回答 y，并加 -y（若该版本支持）。双保险。
+          yes | buildozer android debug -y || buildozer android debug
+          echo "===== done ====="
           ls -la bin/ || true
 
       - name: Upload APK
