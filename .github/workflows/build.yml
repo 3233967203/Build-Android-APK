@@ -13,13 +13,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build APK
+      - name: Patch root prompt & Build APK
         shell: bash
         run: |
+          echo "===== 补丁 buildozer 的 root 交互询问 ====="
+          # 直接把 check_root 里的 input() 询问改成自动回答 "y"，从源头根治 EOFError
+          find / -path "*buildozer/__init__.py" -type f 2>/dev/null | while read f; do
+            sed -i -E 's/cont *= *input\(.*\)/cont = "y"/' "$f" && echo "已补丁: $f"
+          done
+          # 再补一道 yes 管道兜底（双保险）
           echo "===== buildozer android debug ====="
-          # 容器里 buildozer 以 root 运行会交互询问 [y/n]，CI 无 stdin 会 EOFError。
-          # 用 yes 管道自动回答 y，并加 -y（若该版本支持）。双保险。
-          yes | buildozer android debug -y || buildozer android debug
+          yes y | buildozer android debug
           echo "===== done ====="
           ls -la bin/ || true
 
@@ -30,3 +34,5 @@ jobs:
           name: birthday-apk
           path: bin/*.apk
           if-no-files-found: warn
+
+
