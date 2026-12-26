@@ -22,26 +22,37 @@ jobs:
             sed -i -E 's/cont *= *input\(.*\)/cont = "y"/' "$f" && echo "已补丁: $f"
           done
 
-          echo "===== 开始 buildozer android debug（完整日志写入 build.log）====="
-          # 不用管道吞输出：直接跑，stdout+stderr 全部 tee 进 build.log
-          buildozer android debug 2>&1 | tee /tmp/build.log
+          echo "===== 开始 buildozer android debug ====="
+          buildozer android debug -v 2>&1 | tee /tmp/build.log
           CODE=${PIPESTATUS[0]}
           echo "===== buildozer 退出码: ${CODE} ====="
 
-          echo "===== buildozer 完整输出（最后500行）====="
-          tail -n 500 /tmp/build.log
+          # 把关键片段直接写进 Actions 首页的 Step Summary（无需截图，页面直接可见）
+          {
+            echo "## buildozer 退出码: \`${CODE}\`"
+            echo ""
+            echo "### 日志最后 120 行（真正的报错在这里）"
+            echo '```'
+            tail -n 120 /tmp/build.log
+            echo '```'
+            echo ""
+            echo "### bin 目录"
+            echo '```'
+            ls -la bin/ 2>/dev/null || echo "无 bin 目录"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "===== bin 目录 ====="
-          ls -la bin/ 2>/dev/null || echo "无 bin 目录"
-
-          # 把退出码写进文件，供后续步骤判断；本步骤始终成功以便上传+看日志
+          # 完整日志存进工作区，供下面 upload 成文件下载
+          cp /tmp/build.log "${GITHUB_WORKSPACE}/build_full.log" 2>/dev/null || true
           echo "${CODE}" > /tmp/code.txt
           exit 0
 
-      - name: Upload APK
+      - name: Upload logs & APK
         uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: birthday-apk
-          path: bin/*.apk
+          name: build-output
+          path: |
+            build_full.log
+            bin/*.apk
           if-no-files-found: warn
