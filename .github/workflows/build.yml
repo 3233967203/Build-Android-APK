@@ -1,0 +1,103 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Android SDK (use system SDK + fake build-tools 38)
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          export ANDROID_SDK_ROOT=$SDK
+          export ANDROID_HOME=$SDK
+          # 找 sdkmanager
+          SM=""
+          for p in "$SDK/cmdline-tools/latest/bin/sdkmanager" "$SDK/tools/bin/sdkmanager"; do
+            if [ -x "$p" ]; then SM="$p"; break; fi
+          done
+          echo "sdkmanager=$SM"
+          # 接受所有许可
+          if [ -n "$SM" ]; then
+            yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
+            "$SM" --sdk_root="$SDK" "build-tools;33.0.2" "platform-tools" "platforms;android-33" >/dev/null 2>&1 || true
+          fi
+          # 关键：buildozer/p4a 强行要 build-tools;38.0.0rc2（下不到），用 33.0.2 软链接冒充
+          if [ -d "$SDK/build-tools/33.0.2" ] && [ ! -e "$SDK/build-tools/38.0.0rc2" ]; then
+            ln -sfn "$SDK/build-tools/33.0.2" "$SDK/build-tools/38.0.0rc2" && echo "已软链接 38.0.0rc2 -> 33.0.2"
+          fi
+          # 若 buildozer 已自建 SDK 目录，也补一份软链接
+          BS="$HOME/.buildozer/android/platform/android-sdk"
+          if [ -d "$BS" ]; then
+            mkdir -p "$BS/build-tools"
+            if [ -d "$SDK/build-tools/33.0.2" ] && [ ! -e "$BS/build-tools/38.0.0rc2" ]; then
+              ln -sfn "$SDK/build-tools/33.0.2" "$BS/build-tools/38.0.0rc2" && echo "已给 buildozer SDK 补软链接"
+            fi
+          fi
+          ls -la "$SDK/build-tools" || true
+
+      - name: Install buildozer
+        run: |
+          pip install --upgrade pip setuptools wheel
+          pip install "cython<3"
+          pip install buildozer
+
+      - name: Force buildozer.spec settings
+        run: |
+          # 不依赖上传内容，强制写入关键配置（幂等）
+          python3 - <<'PY'
+          import re
+          p="buildozer.spec"
+          try:
+              s=open(p,encoding="utf-8").read()
+          except FileNotFoundError:
+              s=""
+          cfg={
+              "android.sdk_path":"/usr/local/lib/android/sdk",
+              "android.build_tools_version":"33.0.2",
+              "android.ndk":"25b",
+              "android.minapi":"21",
+              "android.api":"33",
+          }
+          for k,v in cfg.items():
+              pat=re.compile(rf'^\s*#?\s*{re.escape(k)}\s*=.*$', re.M)
+              line=f"{k} = {v}"
+              if pat.search(s):
+                  s=pat.sub(line,s)
+              else:
+                  # 追加到 [buildozer] 段（有就加段尾，没有就文件尾）
+                  if "[buildozer]" in s:
+                      s=s.replace("[buildozer]","[buildozer]\n"+line,1)
+                  else:
+                      s+="\n[buildozer]\n"+line+"\n"
+          open(p,"w",encoding="utf-8").write(s)
+          print("--- 写入后的关键配置 ---")
+          for l in s.splitlines():
+              if any(t in l for t in ("sdk_path","build_tools_version","android.ndk","android.api","android.minapi")):
+                  if not l.strip().startswith("#"):
+                      print(l)
+          PY
+
+      - name: Build
+        run: buildozer android debug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: birthday-apk
+          path: bin/*.apk
