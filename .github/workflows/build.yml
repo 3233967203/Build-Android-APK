@@ -23,68 +23,16 @@ jobs:
       with:
         python-version: '3.11'
 
-    # 安装系统依赖（非常重要！）
     - name: Install system dependencies
       run: |
         sudo apt-get update
-        sudo apt-get install -y \
-          libffi-dev \
-          libssl-dev \
-          pkg-config \
-          zlib1g-dev \
-          libncurses5-dev \
-          libstdc++6 \
-          libgcc-s1 \
-          libsqlite3-dev
+        sudo apt-get install -y libffi-dev libssl-dev pkg-config zlib1g-dev libbz2-dev libreadline-dev libsqlite3-dev wget curl llvm libtinfo-dev xz-utils tk-dev libxml2-dev libxmlsec1-dev libffi-dev liblzma-dev
 
-    - name: Install buildozer and dependencies
-      run: |
-        pip install --upgrade pip
-        pip install buildozer cython virtualenv
+    - name: Install buildozer
+      run: pip install buildozer cython
 
-    # 补丁 1：过滤 rc 版本的 build-tools（保留你的逻辑）
-    - name: Patch buildozer (filter rc build-tools)
-      run: |
-        python -c "
-        import buildozer.targets.android, os
-        path = buildozer.targets.android.__file__
-        print('Patching:', path)
-        with open(path, 'r') as f: lines = f.readlines()
-        new = []
-        for line in lines:
-            new.append(line)
-            if 'sorted(' in line and 'versions' in line:
-                indent = len(line) - len(line.lstrip())
-                new.append(' ' * indent + \"versions = [v for v in versions if 'rc' not in v.lower()]\\n\")
-        with open(path, 'w') as f: f.writelines(new)
-        print('Patch applied!')
-        "
+    # 注：已删除有语法错误的 Patch buildozer 步骤
 
-    # 补丁 2：自动回答 y/n（防止 EOFError）
-    - name: Patch buildozer (auto-yes for input)
-      run: |
-        python -c "
-        import buildozer, os
-        # 找到 buildozer 主包目录
-        base_dir = os.path.dirname(buildozer.__file__)
-        import subprocess
-        # 替换所有 __init__.py 里的 input('你确定要继续[y/n]吗?') 或类似
-        for root, dirs, files in os.walk(base_dir):
-            for f in files:
-                if f.endswith('.py'):
-                    path = os.path.join(root, f)
-                    with open(path, 'r') as fp: content = fp.read()
-                    if 'input(' in content and ('y/n' in content or 'yes/no' in content or '继续' in content):
-                        content = content.replace('input(', '# input(')
-                        content = content.replace('# input(', 'lambda x="y": "y" # input(')
-                        # 更暴力的做法：直接把所有 input() 替换成返回 "y"
-                        import re
-                        content = re.sub(r'input\([^)]*\)', '"y"', content)
-                        with open(path, 'w') as fp: fp.write(content)
-                        print('Patched input in:', path)
-        "
-
-    # 初始化并配置 spec
     - name: Configure buildozer.spec
       run: |
         buildozer init 2>/dev/null || true
@@ -100,23 +48,19 @@ jobs:
         "
         grep -E "sdk_path|ndk_path|build_tools|arch" buildozer.spec || true
 
-    # 安装 build-tools 34.0.0
     - name: Install stable build-tools
       run: |
         SDK=/usr/local/lib/android/sdk
         yes 2>/dev/null | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;34.0.0" "platforms;android-33" || true
 
-    # 真正编译（输出到文件，方便上传）
     - name: Build APK
       timeout-minutes: 45
       run: |
         export ANDROID_HOME=/usr/local/lib/android/sdk
         export ANDROID_SDK_ROOT=/usr/local/lib/android/sdk
         export ANDROID_NDK_HOME=/usr/local/lib/android/sdk/ndk/27.3.13750724
-        # 使用 -y 自动回答 yes，并把完整日志存到文件
         buildozer -v -y android debug 2>&1 | tee build_full.log
 
-    # 上传 APK（如果存在）
     - name: Upload APK
       if: success()
       uses: actions/upload-artifact@v4
@@ -125,7 +69,6 @@ jobs:
         path: bin/*.apk
         if-no-files-found: warn
 
-    # 无论成功失败，都上传完整日志
     - name: Upload build log
       if: always()
       uses: actions/upload-artifact@v4
