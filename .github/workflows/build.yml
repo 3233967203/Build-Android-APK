@@ -19,87 +19,103 @@ jobs:
           set +e
           export HOME=/github/home
           SDK="$HOME/.buildozer/android/platform/android-sdk"
-          mkdir -p "$SDK/tools/bin" "$SDK/build-tools"
+          mkdir -p "$SDK/tools/bin" "$SDK/build-tools" "$SDK/platforms"
+          SYS_SDK=/usr/local/lib/android/sdk
 
           echo "===== 1) patch buildozer root prompt ====="
           for f in $(find / -path "*buildozer/__init__.py" -type f 2>/dev/null); do
             sed -i -E 's/cont *= *input\(.*\)/cont = "y"/' "$f" && echo "patched: $f"
           done
 
-          echo "===== 2) locate real sdkmanager ====="
-          REAL=""
-          for c in "$SDK/cmdline-tools/latest/bin/sdkmanager" "$SDK"/cmdline-tools/*/bin/sdkmanager; do
-            if [ -x "$c" ]; then REAL="$c"; break; fi
+          echo "===== 2) patch buildozer: drop prerelease build-tools (issue #2067) ====="
+          # Root cause: buildozer parses '38.0.0-rc2' -> '38.0.0rc2' (hyphen dropped),
+          # then asks sdkmanager for a package id that does not exist. Filter out
+          # prerelease (rc/beta/alpha) versions so a stable build-tools is chosen.
+          for f in $(find / -path "*buildozer/targets/android.py" -type f 2>/dev/null); do
+            python3 - "$f" <<'PYEOF'
+          import sys, re
+          p = sys.argv[1]
+          try:
+              s = open(p, encoding="utf-8").read()
+          except Exception as e:
+              print("skip", p, e); sys.exit(0)
+          # Make parse results skip prereleases inside the list builder.
+          needle = "sorted("
+          if "is_prerelease" in s:
+              print("already patched:", p); sys.exit(0)
+          # Append a prerelease filter to any 'return sorted(...)' of version lists.
+          new = re.sub(r"return\s+sorted\(([^)\n]*)\)",
+                       r"return sorted([x for x in (\1) if not getattr(x, 'is_prerelease', False)])",
+                       s)
+          if new != s:
+              open(p, "w", encoding="utf-8").write(new)
+              print("patched prerelease filter:", p)
+          else:
+              print("no sorted() return matched (non-fatal):", p)
+          PYEOF
           done
-          if [ -z "$REAL" ] && [ -x "$SDK/tools/bin/sdkmanager" ]; then
-            REAL="$(readlink -f "$SDK/tools/bin/sdkmanager")"
-          fi
-          echo "real sdkmanager: $REAL"
 
-          echo "===== 3) install stable build-tools 34.0.0 ====="
-          if [ -n "$REAL" ]; then
-            yes 2>/dev/null | "$REAL" --sdk_root="$SDK" "build-tools;34.0.0" "platform-tools" "platforms;android-34" >/dev/null 2>&1
+          echo "===== 3) preinstall STABLE build-tools into buildozer SDK (official workaround) ====="
+          # Copy a REAL stable build-tools (with aidl/d8/aapt2) from system SDK so
+          # buildozer's _check_aidl finds it and skips the broken 38.0.0rc2 install.
+          BT=""
+          for v in 34.0.0 33.0.2 35.0.0 35.0.1 36.0.0; do
+            if [ -d "$SYS_SDK/build-tools/$v" ]; then BT="$v"; break; fi
+          done
+          echo "stable build-tools to use: $BT"
+          if [ -n "$BT" ] && [ ! -d "$SDK/build-tools/$BT" ]; then
+            cp -a "$SYS_SDK/build-tools/$BT" "$SDK/build-tools/$BT" 2>/dev/null \
+              && echo "copied $BT into buildozer SDK" \
+              || echo "cp failed (non-fatal)"
           fi
-          BT="34.0.0"
-          if [ ! -d "$SDK/build-tools/34.0.0" ]; then
-            for v in 33.0.2 35.0.0 35.0.1; do
-              if [ -d "$SDK/build-tools/$v" ]; then BT="$v"; break; fi
-            done
+          # Also try sdkmanager install of a stable build-tools (best effort).
+          SM=""
+          for c in "$SDK/cmdline-tools/latest/bin/sdkmanager" "$SDK"/cmdline-tools/*/bin/sdkmanager "$SDK/tools/bin/sdkmanager"; do
+            if [ -x "$c" ]; then SM="$c"; break; fi
+          done
+          echo "sdkmanager: $SM"
+          if [ -n "$SM" ]; then
+            yes 2>/dev/null | "$SM" --sdk_root="$SDK" "build-tools;${BT:-34.0.0}" "platform-tools" "platforms;android-33" "platforms;android-34" >/dev/null 2>&1
+            echo "sdkmanager stable install attempted"
           fi
-          echo "build-tools for disguise: $BT"
 
-          echo "===== 4) symlink 38.0.0rc2 -> $BT ====="
-          ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0rc2"
-          ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0-rc2"
+          echo "===== 4) symlink rc folders -> stable (so aidl resolves if rc is picked) ====="
+          if [ -n "$BT" ] && [ -d "$SDK/build-tools/$BT" ]; then
+            ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0rc2"
+            ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0-rc2"
+            ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0-rc1"
+          fi
+          echo "--- build-tools dir ---"
           ls -la "$SDK/build-tools/"
 
-          echo "===== 5) install fake sdkmanager wrapper ====="
-          SM="$SDK/tools/bin/sdkmanager"
-          if [ -x "$SM" ] && [ ! -e "$SDK/tools/bin/sdkmanager.real" ]; then
-            cp -a "$SM" "$SDK/tools/bin/sdkmanager.real" 2>/dev/null || ln -sfn "$REAL" "$SDK/tools/bin/sdkmanager.real"
-          fi
-          REALREF="$SDK/tools/bin/sdkmanager.real"
-          if [ ! -x "$REALREF" ]; then REALREF="$REAL"; fi
-          rm -f "$SM"
-          echo "#!/bin/bash" >> "$SM"
-          echo "REAL=\"$REALREF\"" >> "$SM"
-          echo "BT=\"$BT\"" >> "$SM"
-          echo 'args=()' >> "$SM"
-          echo 'for a in "$@"; do' >> "$SM"
-          echo '  a="${a//38.0.0rc2/$BT}"' >> "$SM"
-          echo '  a="${a//38.0.0-rc2/$BT}"' >> "$SM"
-          echo '  args+=("$a")' >> "$SM"
-          echo 'done' >> "$SM"
-          echo 'exec "$REAL" "${args[@]}"' >> "$SM"
-          chmod +x "$SM"
-          echo "fake sdkmanager ready: $SM"
-          "$SM" --version 2>&1 | head -3 || true
-
-          echo "===== 6) buildozer android debug ====="
+          echo "===== 5) buildozer android debug ====="
           yes | buildozer android debug -v 2>&1 | tee /tmp/build.log
           CODE=${PIPESTATUS[1]}
           echo "===== buildozer exit code: ${CODE} ====="
 
           echo "## buildozer exit code: ${CODE}" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "### last 120 lines" >> "$GITHUB_STEP_SUMMARY"
+          echo "### last 150 lines" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          tail -n 120 /tmp/build.log >> "$GITHUB_STEP_SUMMARY"
+          tail -n 150 /tmp/build.log >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "### bin dir" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          ls -la bin/ 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || echo "no bin" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          cp /tmp/build.log "${GITHUB_WORKSPACE}/build_full.log" 2>/dev/null || true
+
+          ls -la bin/ 2>/dev/null || true
+          # Do not fail the step here, so Summary + artifacts always persist.
           exit 0
 
-      - name: Upload logs & APK
-        uses: actions/upload-artifact@v4
+      - name: Upload APK
         if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: bin/*.apk
+          if-no-files-found: warn
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: build-output
-          path: |
-            build_full.log
-            bin/*.apk
+          path: /tmp/build.log
           if-no-files-found: warn
