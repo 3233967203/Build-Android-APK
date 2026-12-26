@@ -31,6 +31,51 @@ jobs:
     - name: Install buildozer
       run: pip install buildozer cython
 
+    # 修复 buildozer 自动抓取 rc 版本 build-tools 导致下载失败的 Bug
+    - name: Patch buildozer (filter rc build-tools)
+      run: |
+        python -c "
+        import buildozer.targets.android, os
+        path = buildozer.targets.android.__file__
+        print('Patching:', path)
+        with open(path, 'r') as f: lines = f.readlines()
+        new = []
+        for i, line in enumerate(lines):
+            new.append(line)
+            if 'sorted(' in line and 'versions' in line:
+                indent = len(line) - len(line.lstrip())
+                new.append(' ' * indent + \"versions = [v for v in versions if 'rc' not in v.lower()]\\n\")
+        with open(path, 'w') as f: f.writelines(new)
+        print('Patch applied!')
+        "
+
+    # 预装系统 SDK 组件，并强制 buildozer 使用系统 SDK
+    - name: Prepare system SDK and force buildozer to use it
+      run: |
+        SDK=/usr/local/lib/android/sdk
+        NDK_VER=27.3.13750724
+        
+        # 1. 预装所有需要的稳定版组件
+        yes 2>/dev/null | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK \
+          "platform-tools" \
+          "build-tools;34.0.0" \
+          "platforms;android-33" \
+          "ndk;$NDK_VER" || true
+        
+        # 2. 接受许可证
+        yes 2>/dev/null | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK --licenses || true
+        
+        # 3. 创建 tools 软链接（满足 buildozer 的目录结构要求）
+        ln -sf $SDK/cmdline-tools/latest $SDK/tools
+        
+        # 4. 在 buildozer 的默认下载目录创建指向系统 SDK 的软链接
+        # 这样 buildozer 就会以为已经下载好了，直接跳过下载步骤
+        BUILDOZER_SDK_DIR=/home/runner/.buildozer/android/platform/android-sdk
+        mkdir -p $(dirname $BUILDOZER_SDK_DIR)
+        ln -sf $SDK $BUILDOZER_SDK_DIR
+        
+        echo "SDK preparation done."
+
     - name: Configure buildozer.spec
       run: |
         buildozer init 2>/dev/null || true
@@ -45,21 +90,6 @@ jobs:
         with open('buildozer.spec', 'w') as f: config.write(f)
         "
         grep -E "sdk_path|ndk_path|build_tools|arch" buildozer.spec || true
-
-    # 关键步骤：让 buildozer 识别系统 SDK（创建 tools 符号链接）
-    - name: Prepare system SDK for buildozer
-      run: |
-        SDK=/usr/local/lib/android/sdk
-        # 创建 tools 符号链接，指向 cmdline-tools/latest（buildozer 需要 tools/bin/sdkmanager）
-        ln -sf $SDK/cmdline-tools/latest $SDK/tools
-        # 提前安装所有需要的组件
-        yes 2>/dev/null | $SDK/tools/bin/sdkmanager --sdk_root=$SDK \
-          "platform-tools" \
-          "build-tools;34.0.0" \
-          "platforms;android-33" \
-          "ndk;27.3.13750724" || true
-        # 提前接受所有许可证
-        yes 2>/dev/null | $SDK/tools/bin/sdkmanager --sdk_root=$SDK --licenses || true
 
     - name: Build APK
       timeout-minutes: 45
@@ -84,4 +114,3 @@ jobs:
         name: build-log
         path: build_full.log
         if-no-files-found: warn
-        
