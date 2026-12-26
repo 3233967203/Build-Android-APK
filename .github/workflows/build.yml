@@ -20,55 +20,63 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Prepare Android SDK (fake build-tools 38.0.0rc2)
+      - name: Force buildozer.spec settings
         run: |
-          SYS_SDK="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-          echo "System SDK = $SYS_SDK"
-          # 找 sdkmanager
-          SDKMANAGER=""
-          for p in "$SYS_SDK/cmdline-tools/latest/bin/sdkmanager" \
-                   "$SYS_SDK/tools/bin/sdkmanager"; do
-            [ -x "$p" ] && SDKMANAGER="$p" && break
+          {
+            echo ""
+            echo "[buildozer]"
+            echo "android.sdk_path = /usr/local/lib/android/sdk"
+            echo "android.build_tools_version = 33.0.2"
+            echo "android.ndk = 25b"
+            echo "android.accept_sdk_license = True"
+          } >> buildozer.spec
+          echo "----- buildozer.spec tail -----"
+          tail -20 buildozer.spec
+
+      - name: Fix Android SDK layout for buildozer
+        run: |
+          set -e
+          SDK=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          # 1) 找到系统里真正的 sdkmanager（新版在 cmdline-tools/*/bin/）
+          SM=""
+          for p in "$SDK"/cmdline-tools/latest/bin/sdkmanager "$SDK"/cmdline-tools/*/bin/sdkmanager; do
+            if [ -x "$p" ]; then SM="$p"; break; fi
           done
-          echo "sdkmanager = $SDKMANAGER"
-          # 接受所有许可（忽略失败）
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --sdk_root="$SYS_SDK" --licenses >/dev/null 2>&1 || true
+          echo "found sdkmanager: $SM"
+          # 2) 补出 buildozer 写死的旧路径 tools/bin/sdkmanager（+lib）
+          mkdir -p "$SDK/tools/bin"
+          ln -sfn "$SM" "$SDK/tools/bin/sdkmanager"
+          if [ -d "$SDK/cmdline-tools/latest/lib" ]; then
+            ln -sfn "$SDK/cmdline-tools/latest/lib" "$SDK/tools/lib"
           fi
-          # 挑一个系统里已有的“稳定版” build-tools（排除 rc），按版本号取最高
-          BT=$(ls "$SYS_SDK/build-tools" 2>/dev/null \
-                | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
-          echo "Base build-tools = $BT"
-          if [ -n "$BT" ]; then
-            ln -sfn "$SYS_SDK/build-tools/$BT" "$SYS_SDK/build-tools/38.0.0rc2"
-            ln -sfn "$SYS_SDK/build-tools/$BT" "$SYS_SDK/build-tools/38.0.0-rc2"
-          fi
-          echo "--- build-tools after link ---"
-          ls -la "$SYS_SDK/build-tools" || true
-          # 让 buildozer 直接用系统完整 SDK，别自己下残缺的
+          # 3) 让 buildozer 直接用系统完整 SDK，别再自己下残缺包
           rm -rf "$HOME/.buildozer/android/platform/android-sdk"
-          mkdir -p "$HOME/.buildozer/android/platform"
-          ln -sfn "$SYS_SDK" "$HOME/.buildozer/android/platform/android-sdk"
-          echo "--- linked buildozer sdk -> system sdk ---"
-          ls -la "$HOME/.buildozer/android/platform/android-sdk/build-tools" || true
+          ln -sfn "$SDK" "$HOME/.buildozer/android/platform/android-sdk"
+          # 4) build-tools：拿稳定版冒充 buildozer 死磕的 38.0.0rc2
+          BT=""
+          for v in 33.0.2 34.0.0 35.0.0 33.0.1; do
+            if [ -d "$SDK/build-tools/$v" ]; then BT="$v"; break; fi
+          done
+          echo "base build-tools: $BT"
+          if [ -n "$BT" ]; then
+            ln -sfn "$SDK/build-tools/$BT" "$SDK/build-tools/38.0.0rc2"
+            ln -sfn "$SDK/build-tools/$BT" "$HOME/.buildozer/android/platform/android-sdk/build-tools/38.0.0rc2" 2>/dev/null || true
+          fi
+          # 5) 接受许可 + 装齐基础组件
+          yes 2>/dev/null | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
+          yes 2>/dev/null | "$SDK/tools/bin/sdkmanager" --sdk_root="$SDK" \
+            "platform-tools" "platforms;android-33" "build-tools;${BT:-33.0.2}" >/dev/null 2>&1 || true
+          echo "----- verify -----"
+          "$SDK/tools/bin/sdkmanager" --version || true
+          ls -la "$SDK/tools/bin/" || true
+          ls -la "$SDK/build-tools/" || true
 
       - name: Install buildozer
         run: |
           pip install --upgrade pip setuptools wheel
           pip install "cython<3"
           pip install buildozer
-
-      - name: Force buildozer.spec settings
-        run: |
-          # 强制指向系统SDK + 钉死 build-tools 为那个“假”版本（已软链到稳定版）
-          sed -i '/^android.sdk_path/d; /^android.build_tools_version/d' buildozer.spec || true
-          {
-            echo ""
-            echo "android.sdk_path = ${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
-            echo "android.build_tools_version = 38.0.0rc2"
-          } >> buildozer.spec
-          echo "--- tail buildozer.spec ---"
-          tail -20 buildozer.spec
 
       - name: Build
         run: buildozer android debug
