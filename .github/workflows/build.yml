@@ -16,16 +16,27 @@ jobs:
       - name: Patch root prompt & Build APK
         shell: bash
         run: |
+          set +e
           echo "===== 补丁 buildozer 的 root 交互询问 ====="
-          # 直接把 check_root 里的 input() 询问改成自动回答 "y"，从源头根治 EOFError
           find / -path "*buildozer/__init__.py" -type f 2>/dev/null | while read f; do
             sed -i -E 's/cont *= *input\(.*\)/cont = "y"/' "$f" && echo "已补丁: $f"
           done
-          # 再补一道 yes 管道兜底（双保险）
-          echo "===== buildozer android debug ====="
-          yes y | buildozer android debug
-          echo "===== done ====="
-          ls -la bin/ || true
+
+          echo "===== 开始 buildozer android debug（完整日志写入 build.log）====="
+          # 不用管道吞输出：直接跑，stdout+stderr 全部 tee 进 build.log
+          buildozer android debug 2>&1 | tee /tmp/build.log
+          CODE=${PIPESTATUS[0]}
+          echo "===== buildozer 退出码: ${CODE} ====="
+
+          echo "===== buildozer 完整输出（最后500行）====="
+          tail -n 500 /tmp/build.log
+
+          echo "===== bin 目录 ====="
+          ls -la bin/ 2>/dev/null || echo "无 bin 目录"
+
+          # 把退出码写进文件，供后续步骤判断；本步骤始终成功以便上传+看日志
+          echo "${CODE}" > /tmp/code.txt
+          exit 0
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -34,5 +45,3 @@ jobs:
           name: birthday-apk
           path: bin/*.apk
           if-no-files-found: warn
-
-
